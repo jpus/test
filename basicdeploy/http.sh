@@ -41,6 +41,5 @@ if [ -x web ]; then
 fi
 
 sleep 3
-rm -rf web /tmp/fake_useragent_0.2.0.json >/dev/null 2>&1
 clear
 exit 0
