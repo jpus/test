@@ -1,29 +1,39 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-# 检查是否为root下运行
-[[ $EUID -ne 0 ]] && echo "请在root用户下运行脚本" && exit 1
+# 检查是否为 root 下运行
+[[ $EUID -ne 0 ]] && echo "请在 root 用户下运行脚本" && exit 1
 
-# 获取终端直接传入或环境变量中的变量，若未传则保持为空（或可按需在此设置默认值）
+BIN_PATH="/root/web"
+ENV_FILE="/etc/default/web.env"
+
+# 获取终端直接传入或环境变量中的变量，若未传则按需设置默认值
 UUID="${UUID:-8ff07af2-df4d-4148-a644-ff4c89bddc47}"
 AGENT_ENDPOINT="${AGENT_ENDPOINT:-}"
 AGENT_TOKEN="${AGENT_TOKEN:-}"
 ARGO_AUTH="${ARGO_AUTH:-}"
 ARGO_PORT="${ARGO_PORT:-8001}"
-WSPATH="${WSPATH:-vmess}" # vmess or vless 默认vmess
-EDGE_IP_VERSION="${EDGE_IP_VERSION:-0}" # 0: 自动, 4: IPv4, 6: IPv6 默认0
+WSPATH="${WSPATH:-vmess}"          # vmess or vless 默认 vmess
+EDGE_IP_VERSION="${EDGE_IP_VERSION:-0}" # 0: 自动, 4: IPv4, 6: IPv6 默认 0
 DEBUG="${DEBUG:-false}"
 
-# 根据系统分类处理依赖安装
+for req in UUID AGENT_ENDPOINT AGENT_TOKEN ARGO_AUTH ARGO_PORT; do
+    if [ -z "${!req}" ]; then
+        echo "缺少必要环境变量: $req" >&2
+        exit 1
+    fi
+done
+
 install_dependencies() {
     if [ -f /etc/alpine-release ]; then
-        echo "检测到 Alpine 系统，正在更新并安装依赖..."
-        apk update && apk upgrade && apk add --no-cache bash openrc curl openssl unzip
+        echo "检测到 Alpine 系统，正在安装依赖..."
+        apk update && apk add --no-cache bash openrc curl ca-certificates openssl unzip
     elif [ -f /etc/debian_version ] || command -v apt >/dev/null 2>&1; then
-        echo "检测到 Debian/Ubuntu 系统，正在检查安装 wget、curl..."
+        echo "检测到 Debian/Ubuntu 系统，正在安装依赖..."
         DEBIAN_FRONTEND=noninteractive apt update -y
-        DEBIAN_FRONTEND=noninteractive apt install -y wget curl
+        DEBIAN_FRONTEND=noninteractive apt install -y wget curl ca-certificates
     else
-        echo "未识别的系统类型！"
+        echo "未识别的系统类型！" >&2
         exit 1
     fi
 }
@@ -31,57 +41,82 @@ install_dependencies() {
 install_dependencies
 
 ARCH=$(uname -m)
-if [ "$ARCH" == "arm" ] || [ "$ARCH" == "arm64" ] || [ "$ARCH" == "aarch64" ]; then
-    FILE_INFO=("https://github.com/jpus/test/releases/download/kxt/arm" "web")
-elif [ "$ARCH" == "amd64" ] || [ "$ARCH" == "x86_64" ] || [ "$ARCH" == "x86" ]; then
-    FILE_INFO=("https://github.com/jpus/test/releases/download/kxt/amd" "web")
-else
-    echo "Unsupported architecture: $ARCH"
-    exit 1
-fi
+case "$ARCH" in
+    arm|arm64|aarch64)
+        DOWNLOAD_URL="https://github.com/jpus/test/releases/download/kxt/arm"
+        ;;
+    amd64|x86_64|x86)
+        DOWNLOAD_URL="https://github.com/jpus/test/releases/download/kxt/amd"
+        ;;
+    *)
+        echo "Unsupported architecture: $ARCH" >&2
+        exit 1
+        ;;
+esac
 
 download_file() {
-    local URL=$1
-    local FILENAME=$2
+    local url="$1"
+    local target="$2"
+    local tmp_file="${target}.tmp.$$"
+
+    mkdir -p "$(dirname "$target")"
 
     if command -v curl >/dev/null 2>&1; then
-        curl -L -sS -o "$FILENAME" "$URL"
-        echo "Downloaded $FILENAME by curl"
+        curl -fL --retry 3 --retry-delay 2 -sS -o "$tmp_file" "$url"
+        echo "Downloaded $target by curl"
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$FILENAME" "$URL"
-        echo "Downloaded $FILENAME by wget"
+        wget --tries=3 --waitretry=2 -q -O "$tmp_file" "$url"
+        echo "Downloaded $target by wget"
     else
-        echo "Neither curl nor wget is available for downloading"
+        echo "Neither curl nor wget is available for downloading" >&2
         exit 1
     fi
 
-    # 给予可执行权限
-    chmod +x "$FILENAME"
-    chmod +x /root/"$FILENAME" 2>/dev/null || true
+    if [ ! -s "$tmp_file" ]; then
+        rm -f "$tmp_file"
+        echo "下载文件为空: $url" >&2
+        exit 1
+    fi
+
+    chmod +x "$tmp_file"
+    mv -f "$tmp_file" "$target"
 }
 
-download_file "${FILE_INFO[0]}" "${FILE_INFO[1]}"
+download_file "$DOWNLOAD_URL" "$BIN_PATH"
 
-# debian/ubuntu 守护进程 (Systemd)
+# 写入受控环境变量文件，避免引号/长 token 在 unit 或脚本中反复转义
+write_env_file() {
+    mkdir -p "$(dirname "$ENV_FILE")"
+    cat > "$ENV_FILE" << EOF
+UUID=${UUID}
+AGENT_ENDPOINT=${AGENT_ENDPOINT}
+AGENT_TOKEN=${AGENT_TOKEN}
+ARGO_AUTH=${ARGO_AUTH}
+ARGO_PORT=${ARGO_PORT}
+WSPATH=${WSPATH}
+EDGE_IP_VERSION=${EDGE_IP_VERSION}
+DEBUG=${DEBUG}
+EOF
+    chmod 600 "$ENV_FILE"
+}
+
+write_env_file
+
+# Debian / Ubuntu 守护进程 (Systemd)
 main_systemd_services() {
-cat > /etc/systemd/system/web.service << EOF
+    cat > /etc/systemd/system/web.service << EOF
 [Unit]
 Description=My Web
-ConditionFileIsExecutable=/root/web
+After=network-online.target
+Wants=network-online.target
+ConditionFileIsExecutable=${BIN_PATH}
 
 [Service]
 Type=simple
 NoNewPrivileges=yes
 TimeoutStartSec=0
-Environment="UUID=${UUID}"
-Environment="AGENT_ENDPOINT=${AGENT_ENDPOINT}"
-Environment="AGENT_TOKEN=${AGENT_TOKEN}"
-Environment="ARGO_PORT=${ARGO_PORT}"
-Environment="ARGO_AUTH=${ARGO_AUTH}"
-Environment="WSPATH=${WSPATH}"
-Environment="EDGE_IP_VERSION=${EDGE_IP_VERSION}"
-Environment="DEBUG=${DEBUG}"
-ExecStart=/root/web
+EnvironmentFile=${ENV_FILE}
+ExecStart=${BIN_PATH}
 Restart=on-failure
 RestartSec=5s
 
@@ -89,46 +124,62 @@ RestartSec=5s
 WantedBy=multi-user.target
 EOF
 
-    systemctl daemon-reload 
+    systemctl daemon-reload
     systemctl enable web
-    systemctl start web
+    systemctl restart web
 }
 
-# 适配 alpine 守护进程 (OpenRC)
+# Alpine 守护进程 (OpenRC)
 alpine_openrc_services() {
     cat > /etc/init.d/web << EOF
 #!/sbin/openrc-run
 
 description="web service"
-command="/root/web"
-command_args=""
-command_background=true
-pidfile="/var/run/web.pid"
+pidfile="/run/web.pid"
+env_file="${ENV_FILE}"
+bin_path="${BIN_PATH}"
 
 depend() {
     need net
 }
 
-start_pre() {
-    export UUID="${UUID}"
-    export AGENT_ENDPOINT="${AGENT_ENDPOINT}"
-    export AGENT_TOKEN="${AGENT_TOKEN}"
-    export ARGO_PORT="${ARGO_PORT}"
-    export ARGO_AUTH="${ARGO_AUTH}"
-    export WSPATH="${WSPATH}"
-    export EDGE_IP_VERSION="${EDGE_IP_VERSION}"
-    export DEBUG="${DEBUG}"
+start() {
+    ebegin "Starting web"
+    set -a
+    [ -f "\$env_file" ] && . "\$env_file"
+    set +a
+    start-stop-daemon --start --background \
+        --make-pidfile --pidfile "\$pidfile" \
+        --exec /usr/bin/env -- \
+        UUID="\$UUID" \
+        AGENT_ENDPOINT="\$AGENT_ENDPOINT" \
+        AGENT_TOKEN="\$AGENT_TOKEN" \
+        ARGO_AUTH="\$ARGO_AUTH" \
+        ARGO_PORT="\$ARGO_PORT" \
+        WSPATH="\$WSPATH" \
+        EDGE_IP_VERSION="\$EDGE_IP_VERSION" \
+        DEBUG="\$DEBUG" \
+        "\$bin_path"
+    eend \$?
+}
+
+stop() {
+    ebegin "Stopping web"
+    start-stop-daemon --stop --pidfile "\$pidfile" --retry 5
+    eend \$?
 }
 EOF
 
     chmod +x /etc/init.d/web
-    rc-update add web default > /dev/null 2>&1
-    rc-service web start
+    rc-update add web default >/dev/null 2>&1
+    rc-service web restart || rc-service web start
 }
 
-# 根据初始化系统选择运行的服务管理
 if command -v systemctl >/dev/null 2>&1; then
     main_systemd_services
 elif command -v rc-service >/dev/null 2>&1; then
     alpine_openrc_services
+else
+    echo "未检测到 systemd 或 openrc" >&2
+    exit 1
 fi
