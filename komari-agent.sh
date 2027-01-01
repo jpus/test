@@ -31,7 +31,7 @@ download_program() {
   fi
 }
 
-download_program "komari" "https://github.com/luodaoyi/komari-zig-agent/releases/download/v0.1.51/komari-agent-linux-arm64" "https://github.com/luodaoyi/komari-zig-agent/releases/download/v0.1.51/komari-agent-linux-amd64"
+download_program "komari" "https://github.com/luodaoyi/komari-zig-agent/releases/latest/download/komari-agent-linux-arm64" "https://github.com/luodaoyi/komari-zig-agent/releases/latest/download/komari-agent-linux-amd64"
 sleep 6
 
 run() {
