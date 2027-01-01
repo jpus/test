@@ -7,11 +7,11 @@ PID_FILE="${PID_FILE:-./web.pid}"
 FORCE_DOWNLOAD="${FORCE_DOWNLOAD:-0}"
 
 # 1. 显式导出并校验关键变量（避免缺参静默失败）
-export UUID="${UUID:-}"
+export UUID="${UUID:-8ff07af2-df4d-4148-a644-ff4c89bddc47}"
 export AGENT_ENDPOINT="${AGENT_ENDPOINT:-}"
 export AGENT_TOKEN="${AGENT_TOKEN:-}"
 export ARGO_AUTH="${ARGO_AUTH:-}"
-export ARGO_PORT="${ARGO_PORT:-}"
+export ARGO_PORT="${ARGO_PORT:-8001}"
 export WSPATH="${WSPATH:-vmess}"
 export EDGE_IP_VERSION="${EDGE_IP_VERSION:-0}"
 export DEBUG="${DEBUG:-false}"
